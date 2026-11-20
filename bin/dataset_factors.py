@@ -46,6 +46,7 @@ import re
 
 import pandas as pd
 
+import biosample_ids
 from sample_groups import OBJECT_TYPES, is_real_sample
 
 MISSING = 'missing value'
@@ -341,3 +342,36 @@ def add_factors(sheet, tables, template_column, sample_key, allowed_terms=None):
         out.append('; '.join([text] * bool(text) + parts) or MISSING)
     sheet['SampleGroupFreeText'] = out
     return sheet, log
+
+
+def add_biosamples(sheet, tables, sample_key):
+    """The sheet with BioSampleAccession filled where it is missing from the cells of its own other columns and
+    of the tables (other metadata files of its dataset, matched by file name as in add_factors) that are a
+    BioSample / SRA sample accession or a link to one (biosample_ids: per-sample columns only, '||'-joined), and
+    the number of rows filled"""
+    keys = sheet['filename'].fillna('').astype(str).map(sample_key)
+    sheet_keys = set(keys) - {''}
+    found = collections.defaultdict(list)
+    sources = [(sheet, 'filename')]
+    for _, table in same_column_tables(tables):
+        column, n = file_column_of(table, sheet_keys, sample_key)
+        if column is not None and n >= max(2, MIN_MATCHED_SHARE * len(sheet_keys)):
+            sources.append((table, column))
+    for table, file_column in sources:
+        columns = [c for c in table.columns if c != file_column and c != 'BioSampleAccession']
+        table_keys = table[file_column].fillna('').astype(str).map(sample_key)
+        for values in biosample_ids.sample_level_columns(table, columns).values():
+            for k, v in zip(table_keys, values):
+                if k and v:
+                    found[k].append(v)
+    if not found:
+        return sheet, 0
+    own = sheet['BioSampleAccession'] if 'BioSampleAccession' in sheet.columns else pd.Series('', index=sheet.index)
+    need = own.map(lambda v: biosample_ids.accessions(v) is None)
+    filled = [biosample_ids.join(found.get(k, [])) if n else o for k, n, o in zip(keys, need, own)]
+    count = sum(bool(n and f) for n, f in zip(need, filled))
+    if not count:
+        return sheet, 0
+    sheet = sheet.copy()
+    sheet['BioSampleAccession'] = [f if f else MISSING for f in filled]
+    return sheet, count

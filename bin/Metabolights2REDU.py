@@ -29,6 +29,7 @@ from REDU_conversion_functions import sp_name_term, bare_sp_id_term, community_e
 # several organisms in one NCBITaxonomy value ('ID|Name||ID|Name')
 from ncbi_database import all_parts_series, is_multi, join_parts, single_taxid, single_taxid_series, taxonomy_parts
 from ms_instrument_matching import match_mass_spectrometer
+from biosample_ids import sample_level_columns, join as join_accessions
 import diet_columns
 from blank_qc_names import blank_qc_type_from_filename
 import reference_materials
@@ -4494,6 +4495,17 @@ def Metabolights2REDU(study_id, **kwargs):
                 if _v[_ok].nunique() >= 3:
                     _fill('SubjectIdentifierAsRecorded', _v.where(_ok))
                     break
+
+            #add BioSampleAccession
+            #######
+            # Sample and assay cells that are a BioSample / SRA sample accession or a link to one
+            # (Comment[BioSamples accession], Sample Name, Source Name, ...; biosample_ids.py),
+            # '||'-joined per row in column order
+            _bs_cols = sample_level_columns(df_study, [c for c in df_study.columns
+                                                      if str(c).startswith(('Samples_', 'Assay_'))])
+            if _bs_cols:
+                _bs = pd.Series([join_accessions(v) for v in zip(*_bs_cols.values())], index=df_study.index, dtype=object)
+                _fill('BioSampleAccession', _bs)
 
             #add SampleCollectionDateandTime
             #######

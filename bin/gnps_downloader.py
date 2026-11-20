@@ -769,8 +769,16 @@ def add_dataset_factors(folder, saved, github_files, fetch, template_keys, allow
             if 'filename' not in sheet.columns:
                 continue
             sheet, added = dataset_factors.add_factors(sheet, tables.get(dataset, []), column, _sample_key, allowed_terms)
-            if added:
+            # BioSampleAccession from accession cells of the sheet's other columns and of the dataset's files
+            sheet = _canonical_column(sheet, 'BioSampleAccession', template_keys)
+            sheet, biosamples = dataset_factors.add_biosamples(sheet, tables.get(dataset, []), _sample_key)
+            if added or biosamples:
                 sheet.to_csv(path, sep='\t', index=False)
+            if biosamples:
+                counts['sheets with BioSampleAccession'] += 1
+                counts['rows with BioSampleAccession'] += biosamples
+                print(f"{dataset}: BioSampleAccession on {biosamples} rows")
+            if added:
                 counts['sheets'] += 1
                 counts['factors'] += len(added)
                 print(f"{dataset}: sample groups from {', '.join(f'{f} ({s})' for s, f, _, _ in added)}")

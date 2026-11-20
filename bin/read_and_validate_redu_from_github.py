@@ -16,6 +16,7 @@ import tracer_columns
 from REDU_conversion_functions import pinned_genus_term, sp_generic_label, sp_other_strain
 from REDU_conversion_functions import bare_sp_id_term, _GENUS_LEVEL_SP, NCBI_COLLECTING_TAXON
 from blank_qc_names import apply_filename_blank_qc, blank_qc_type_from_filename
+from biosample_ids import accessions as biosample_accessions
 import reference_materials
 # the fields a row needs one value of (complete_and_fill_REDU_table)
 from sample_groups import sample_metadata_columns
@@ -883,6 +884,11 @@ def complete_and_fill_REDU_table(df, allowedTerm_dict, add_usi = False, keep_usi
                     # study prefix with 'not applicable' as sample) identify nothing
                     value_map = {x: missing_value if _is_identifier_placeholder(x) else v
                                  for x, v in value_map.items()}
+                elif key == 'BioSampleAccession':
+                    # BioSample / SRA sample accessions or links to them, '||'-joined; anything else is
+                    # missing (biosample_ids.accessions)
+                    value_map = {x: (biosample_accessions(x) or missing_value) if pd.notna(x) else missing_value
+                                 for x in unique_values}
             elif allowed_terms[0] == 'datetime':
                 # Flexible date/time normalisation to precision-preserving ISO-8601
                 # (year / year-month / date / date+time / interval). Ambiguous slash
@@ -1180,6 +1186,9 @@ def complete_and_fill_REDU_table(df, allowedTerm_dict, add_usi = False, keep_usi
                 df[key] = value['missing']
             elif key == 'HealthStatusDerived':
                 # filled from the final table's health columns (health_status_derived.py, finalizeTextColumns)
+                df[key] = value['missing']
+            elif key == 'BioSampleSequencing':
+                # filled from ENA's runs of the BioSampleAccession (biosample_sequencing.py, finalizeTextColumns)
                 df[key] = value['missing']
             elif key == 'FoodOntologyIndex':
                 # WebProtege ID of the GFOP food ontology term (translation_sheets/GFOP_food_ontology.csv)

@@ -60,7 +60,7 @@ OBJECT_TYPES = {'reference material', 'personal care product'}
 # SmokingPackYears, BodyMassIndex, Diet, TimePointHoursRelativeToEvent, FastingStatus, ColonizationStatus,
 # CellLine, SampleCollectionDateandTime, ENVOBroadScale, ENVOLocalScale, ENVOMediumScale.)
 NOT_SAMPLE_METADATA = {'MassiveID', 'filename', 'USI', 'DataSource', 'SampleGroupFreeText', 'SubjectIdentifierAsRecorded',
-                       'UniqueSubjectID', 'qiita_sample_name', 'YearOfAnalysis', 'MassSpectrometer',
+                       'UniqueSubjectID', 'qiita_sample_name', 'BioSampleAccession', 'YearOfAnalysis', 'MassSpectrometer',
                        'IonizationSourceAndPolarity', 'ChromatographyAndPhase', 'InternalStandardsUsed'}
 
 

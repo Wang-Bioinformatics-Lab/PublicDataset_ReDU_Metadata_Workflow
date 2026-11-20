@@ -900,7 +900,8 @@ process finalTableRules {
 // InternalStandardsUsed from the texts, removal of the factors these columns hold, the group-consistency rule.
 // If a MASST step fell back, the fields MASST filled into other sources' rows are taken from the --old_redu table
 // for the datasets whose rows differ from it only by cells left missing (masst_fallback.py; otherwise a no-op).
-// Last, HealthStatusDerived (healthy / health condition) from the health columns (health_status_derived.py)
+// Then HealthStatusDerived (healthy / health condition) from the health columns (health_status_derived.py), and
+// last BioSampleSequencing from ENA's runs of the BioSampleAccessions (biosample_sequencing.py; needs the ENA portal API)
 process finalizeTextColumns {
     publishDir "./nf_output", mode: 'copy'
 
@@ -932,6 +933,10 @@ process finalizeTextColumns {
 
     # HealthStatusDerived from the health columns as they now are (after the MASST fallback)
     python $TOOL_FOLDER/health_status_derived.py merged_with_text_columns.tsv
+
+    # BioSampleSequencing: ENA's runs of the BioSampleAccessions (rows ENA does not answer for keep the --old_redu value)
+    python $TOOL_FOLDER/biosample_sequencing.py merged_with_text_columns.tsv --old_redu ${old_redu} \
+    || echo "WARNING: biosample_sequencing.py failed; BioSampleSequencing is left as it was" >&2
     """
 }
 

@@ -1784,6 +1784,38 @@
             "00"
         ]
     },
+    "BioSampleAccession": {
+        "generate": "False",
+        "type": "identifier",
+        "missing": "missing value",
+        "description": "The INSDC BioSample accession of the sample (NCBI SAMN..., EBI SAMEA..., DDBJ SAMD...) or its SRA sample accession (ERS..., SRS..., DRS...), e.g. the sample registered with its sequencing data in ENA / SRA / DDBJ, for connecting the metabolomics data with the sample's sequencing data. Several accessions of one sample (the sample and the source it was taken from) are joined by '||'. Converters take it from sample sheet cells that are an accession or a BioSamples link (MetaboLights Comment[BioSamples accession], Sample Name, Source Name; MassIVE metadata files), not from accessions inside names. BioSampleSequencing says which sequencing ENA has for it.",
+        "example": "SAMEA5815372",
+        "source": "-",
+        "allowed_values": [
+            "00"
+        ]
+    },
+    "BioSampleSequencing": {
+        "generate": "True",
+        "type": "generated",
+        "missing": "missing value",
+        "description": "(automatically generated) The sequencing data the ENA archive (which mirrors NCBI SRA and DDBJ) has for the BioSampleAccession, from the public runs' library strategy and source, joined by '||': amplicon (e.g. 16S rRNA), shotgun metagenome, metatranscriptome, transcriptome, genome (single organism), exome, targeted capture, chromatin or methylation, viral RNA, other; 'no public runs' where ENA has none for the accession (the sample may be registered for its metabolomics data only, its runs may be unreleased, or its data in a controlled-access archive such as EGA). Missing without a BioSampleAccession.",
+        "example": "amplicon||shotgun metagenome",
+        "source": "ENA portal API (read_run)",
+        "allowed_values": [
+            "amplicon",
+            "shotgun metagenome",
+            "metatranscriptome",
+            "transcriptome",
+            "genome",
+            "exome",
+            "targeted capture",
+            "chromatin or methylation",
+            "viral RNA",
+            "other",
+            "no public runs"
+        ]
+    },
     "UniqueSubjectID": {
         "generate": "True",
         "type": "generated",
