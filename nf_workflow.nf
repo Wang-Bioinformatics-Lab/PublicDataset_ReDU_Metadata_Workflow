@@ -178,7 +178,7 @@ process updateAllowedTerms {
 
 
 process downloadMetadata_massive_and_github {
-    publishDir "./nf_output", mode: 'copy', saveAs: { name -> name.startsWith('status_') ? null : name }
+    publishDir "./nf_output", mode: 'copy', saveAs: { name -> name.startsWith('status_') || name == 'overrides_folder' ? null : name }
 
     conda "$TOOL_FOLDER/conda_env.yml"
 
@@ -190,17 +190,24 @@ process downloadMetadata_massive_and_github {
     file 'metadata_folder'
     // one line each for the ReDU_metadata sheets from GitHub and the MassIVE metadata
     path 'status_downloadMetadata_massive_and_github.tsv'
+    // the manual corrections of ReDU_metadata (overrides/*.tsv) for applyOverrides; GITHUB_FETCH_FAILED in it if
+    // the repository could not be fetched
+    path 'overrides_folder'
 
     """
     started=\$(date -u +%Y-%m-%dT%H:%M:%SZ)
-    mkdir metadata_folder
+    mkdir metadata_folder overrides_folder
     github=ok
     massive=ok
     if wget -q --tries=3 --timeout=120 https://github.com/Wang-Bioinformatics-Lab/ReDU_metadata/archive/refs/heads/main.zip && unzip -q main.zip; then
         mv ReDU_metadata-main/metadata/*.tsv metadata_folder/
+        if [ -d ReDU_metadata-main/overrides ]; then
+            find ReDU_metadata-main/overrides -maxdepth 1 -name '*.tsv' -exec mv {} overrides_folder/ \\;
+        fi
     else
         echo "WARNING: could not fetch ReDU_metadata from GitHub; its rows from earlier runs are kept" >&2
         github=failed
+        touch overrides_folder/GITHUB_FETCH_FAILED
     fi
     timeout ${params.source_timeout} python $TOOL_FOLDER/gnps_downloader.py metadata_folder \
     || { echo "WARNING: MassIVE metadata download failed; MassIVE rows from earlier runs are kept" >&2; massive=failed; }
@@ -804,6 +811,53 @@ process saveOlderData {
 }
 
 
+// Manual corrections of single files or whole datasets of any repository: the overrides/ folder of ReDU_metadata
+// (overrides/<dataset>.tsv: filename or pattern, column, old_value, new_value, reason; apply_overrides.py), on every
+// row (also those kept from earlier runs), before the lineage, the final rules and the text columns, so these see
+// the corrected values. overrides_report.tsv says what each line did (files changed, already set, stale once the
+// source changed, or why it was not used); overrides_used.tsv keeps the lines, for the next run if it cannot fetch
+// ReDU_metadata (then GITHUB_FETCH_FAILED is in overrides_folder and the --old_redu run's copy is used).
+process applyOverrides {
+    publishDir "./nf_output", mode: 'copy'
+
+    conda "$TOOL_FOLDER/conda_env.yml"
+
+    input:
+    path merged_ch
+    path overrides_folder
+    path previous_overrides, stageAs: 'previous_overrides_used.tsv'
+    path allowed_terms
+    path envo_biome_csv
+    path envo_material_csv
+    path uberon_cl_po_csv
+    path doid_csv
+    path hpo_csv
+    path ncbi_rank_division
+
+    output:
+    path 'merged_with_overrides.tsv', emit: merged
+    path 'overrides_report.tsv'
+    path 'overrides_used.tsv'
+
+    """
+    python $TOOL_FOLDER/apply_overrides.py \
+    ${merged_ch} \
+    merged_with_overrides.tsv \
+    --overrides_folder ${overrides_folder} \
+    --previous previous_overrides_used.tsv \
+    --path_to_allowed_term_json ${allowed_terms} \
+    --path_to_envo_biome_csv ${envo_biome_csv} \
+    --path_to_envo_material_csv ${envo_material_csv} \
+    --path_to_uberon_cl_po_csv ${uberon_cl_po_csv} \
+    --path_to_doid_csv ${doid_csv} \
+    --path_to_hpo_csv ${hpo_csv} \
+    --path_ncbi_rank_division ${ncbi_rank_division} \
+    --report overrides_report.tsv \
+    --used overrides_used.tsv
+    """
+}
+
+
 // source_summary.tsv: saveOlderData's rows per source and each repository's last_update (the start of this run,
 // UTC, if none of its steps fell back and it delivered rows of its own; with -resume the start of the earliest of
 // its steps whose result is from an earlier session; otherwise the date of the summary next to --old_redu, empty
@@ -963,7 +1017,7 @@ workflow {
         ref.ms, ref.material, ref.biome, ref.hp, ref.ecto, ref.peco, cellosaurus)
 
     // Massive REDU data, called before GitHub because taking it from MassIVE as the place to keep metadata and not github
-    (file_paths_ch, metadata_ch, download_status) = downloadMetadata_massive_and_github(1)
+    (file_paths_ch, metadata_ch, download_status, overrides_ch) = downloadMetadata_massive_and_github(1)
     // the dataset cache's file table for the name matching steps, after the MassIVE listing
     dataset_cache = fetchDatasetCache(file_paths_ch)
     (msv_metadata_ch, harmonize_status) = gnpsHarmonize(metadata_ch, uberon_cl_co_onto, doid_onto, envo_bio, envo_material, ncbi_rank_division, allowed_terms, hpo_onto, exposure_onto, ref.names, cellosaurus, ref.nodes, ref.merged)
@@ -1015,7 +1069,13 @@ workflow {
     // finalizeTextColumns then keep MASST's contributions of earlier runs
     masst_status = masst_metadata_ch.status.mix(matchname_masst_status).collect()
     save_older = saveOlderData(merged_ch, old_redu_path_ch, ml_files_ch, dataset_cache.table, withheld_ch, masst_status)
-    merged_with_old_ch = save_older.merged
+
+    // Manual corrections (overrides/ of ReDU_metadata); the previous run's copy if ReDU_metadata cannot be fetched
+    previous_overrides = file(params.old_redu).resolveSibling('overrides_used.tsv')
+    overrides = applyOverrides(save_older.merged, overrides_ch,
+        previous_overrides.exists() ? previous_overrides : dataFile('empty_redu.tsv'), allowed_terms,
+        envo_bio, envo_material, uberon_cl_co_onto, doid_onto, hpo_onto, ncbi_rank_division)
+    merged_with_old_ch = overrides.merged
 
     // Enrich NCBI information
     merged_with_ncbi_ch = enrich_ncbi_information(merged_with_old_ch, ref.nodes, ref.names, ref.merged, dataFile(WIKIDATA_OTT_TABLE))
