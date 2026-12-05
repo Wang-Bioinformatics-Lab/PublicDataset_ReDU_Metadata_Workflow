@@ -103,6 +103,8 @@ def looks_valid(path, check):
         return b'<rdf:RDF' in head or b'<Ontology' in head or b'owl:Ontology' in head
     if check == 'obo':
         return b'format-version:' in head or b'[Term]' in head
+    if check == 'geojson':
+        return b'"FeatureCollection"' in head
     # text: not an HTML error page
     return not head.lstrip().lower().startswith((b'<!doctype html', b'<html'))
 

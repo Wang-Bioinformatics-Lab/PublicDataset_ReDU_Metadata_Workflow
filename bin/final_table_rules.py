@@ -20,20 +20,24 @@ before the text columns (final_text_columns.py), so also to the rows saveOlderDa
   for the body part an isolate was isolated from (IsolationSourceUBERONBodyPartName, by IsolationSourceNCBIKingdom)
 - water_kind_from_material: SampleTypeSub1 water_* of environmental water samples whose kind of water is
   stated only in ENVOEnvironmentMaterial ('river water' -> water_surface)
+- coordinate_signs_from_country: LatitudeandLongitude that lost a minus sign, from the row's Country and Natural
+  Earth's country outlines (--path_to_countries_geojson; a whole dataset's far-off points must take the same fix)
 - placeholder_factor_names: SampleGroupFreeText parts whose factor name is a template placeholder
   ('<enter factor name>: no drug') without the name
 Values are only filled or renamed, never removed (but LifeStage on rows not of humans, the subject fields
-of rows that become reference materials or pooled QCs, and the body parts plant_body_parts clears); a
-second pass changes nothing.
+of rows that become reference materials or pooled QCs, and the body parts plant_body_parts clears; coordinates
+whose sign is fixed); a second pass changes nothing.
 
     python final_table_rules.py merged_with_ncbi.tsv merged_with_rules.tsv \\
         --path_to_sex_specific_parts UBERON_sex_specific_parts.csv --masst_refmat_evidence masst_refmat_evidence.tsv \\
-        --path_to_uberon_cl_po_csv UBERON_CL_PO_ontology.csv
+        --path_to_uberon_cl_po_csv UBERON_CL_PO_ontology.csv --path_to_countries_geojson ne_10m_admin_0_countries.geojson
 """
 import argparse
 import collections
+import os
 import re
 
+import numpy as np
 import pandas as pd
 
 from ncbi_database import write_tsv_atomic
@@ -635,6 +639,105 @@ def water_kind_from_material(df):
     return df, stats
 
 
+# LatitudeandLongitude in decimal degrees ('32.8663|-117.2546')
+_DECIMAL_LATLON = re.compile(r'^\s*(-?\d{1,2}(?:\.\d+)?)\|(-?\d{1,3}(?:\.\d+)?)\s*$')
+# the sign variants of a point: (name, factor of the latitude, factor of the longitude)
+SIGN_VARIANTS = (('latitude', -1, 1), ('longitude', 1, -1), ('latitude and longitude', -1, -1))
+# a point farther than this from its row's Country is off (200 nautical miles: beyond the country's exclusive
+# economic zone), and a sign variant this close to the Country (coastal waters included) fits it
+SIGN_FAR_KM = 370.0
+SIGN_NEAR_KM = 50.0
+# the sign variant of a marine sample may lie at most this far inside the land (coast lines of 1:10m outlines)
+SIGN_MARINE_INLAND_KM = 10.0
+# marine samples: ENVO materials, SampleTypeSub1 values (and any ENVO biome or SampleTypeSub1 naming marine)
+MARINE_MATERIALS = {'sea water', 'coastal sea water', 'marine sediment', 'deep marine sediment',
+                    'sediment permeated by saline water'}
+MARINE_SUB1 = {'water_seawater', 'dissolvedorganicmatter_water_saline'}
+
+
+def _marine_rows(df):
+    def column(name):
+        return df[name].fillna('').astype(str).str.strip().str.lower() if name in df.columns else pd.Series('', index=df.index)
+    material, sub1, biome = column('ENVOEnvironmentMaterial'), column('SampleTypeSub1'), column('ENVOEnvironmentBiome')
+    return (material.isin(MARINE_MATERIALS) | sub1.isin(MARINE_SUB1) | sub1.str.startswith('marine_')
+            | biome.str.contains('marine', regex=False))
+
+
+def _negate(number):
+    return number[1:] if number.startswith('-') else '-' + number
+
+
+def coordinate_signs_from_country(df, areas):
+    """LatitudeandLongitude that lost a minus sign ('United States of America' at 32.8663|117.2546, in China), found
+    from the row's Country with Natural Earth's country outlines (country_areas.CountryAreas): a point more than
+    SIGN_FAR_KM from its Country, of which exactly one sign variant (latitude, longitude, or both negated) lies within
+    SIGN_NEAR_KM of it, takes that variant. Only when every point of the dataset that lies that far from that Country
+    has exactly one fitting variant, the same one: a lost sign is a mistake of a whole sheet, while a dataset whose
+    Country is wrong (Chilean fjords given as United States of America) has points whose variants do not fit. The
+    variant of a marine sample must not lie more than SIGN_MARINE_INLAND_KM inside the land. Not changed: rows without
+    Country or with one the outlines do not have, and coordinates not in decimal degrees. The number is only negated
+    (its digits are kept). A second pass changes nothing (the new point lies near its Country).
+    Datasets with points far from their Country and no sign fix are counted (for curation).
+    Returns the frame and a Counter."""
+    stats = collections.Counter()
+    if areas is None or any(c not in df.columns for c in ('ATTRIBUTE_DatasetAccession', 'LatitudeandLongitude', 'Country')):
+        return df, stats
+    text = df['LatitudeandLongitude'].fillna('').astype(str)
+    parts = text.str.extract(_DECIMAL_LATLON)
+    lat, lon = pd.to_numeric(parts[0], errors='coerce'), pd.to_numeric(parts[1], errors='coerce')
+    usable = lat.notna() & lon.notna() & (lat.abs() <= 90) & (lon.abs() <= 180) & ~_missing(df['Country'])
+    if not usable.any():
+        return df, stats
+    points = pd.DataFrame({'dataset': df['ATTRIBUTE_DatasetAccession'], 'country': df['Country'].astype(str).str.strip(),
+                           'lat': lat, 'lon': lon, 'marine': _marine_rows(df)})[usable]
+    keys = ['dataset', 'country', 'lat', 'lon', 'marine']
+    distinct = points.drop_duplicates(keys).reset_index(drop=True)
+    distinct['far'] = False
+    for country, index in distinct.groupby('country').groups.items():
+        distance = areas.distance_km(distinct.loc[index, 'lat'].values, distinct.loc[index, 'lon'].values, country)
+        if np.isnan(distance).all():
+            stats[f'coordinate_signs_country_not_in_outlines {country}'] += len(index)
+            continue
+        distinct.loc[index, 'far'] = distance > SIGN_FAR_KM
+    far = distinct[distinct['far']].copy()
+    if far.empty:
+        return df, stats
+    fit = pd.DataFrame(False, index=far.index, columns=[name for name, _, _ in SIGN_VARIANTS])
+    for name, lat_factor, lon_factor in SIGN_VARIANTS:
+        for country, index in far.groupby('country').groups.items():
+            lats, lons = far.loc[index, 'lat'].values, far.loc[index, 'lon'].values
+            variant_lats, variant_lons = lats * lat_factor, lons * lon_factor
+            inside, edge_km = areas.locate(variant_lats, variant_lons, country)
+            fits = (inside | (edge_km <= SIGN_NEAR_KM)) & ~((variant_lats == lats) & (variant_lons == lons))
+            fits &= ~(far.loc[index, 'marine'].values & inside & (edge_km > SIGN_MARINE_INLAND_KM))
+            fit.loc[index, name] = fits
+    unique = fit.sum(axis=1) == 1
+    far['variant'] = fit.idxmax(axis=1).where(unique)
+    by_group = far.groupby(['dataset', 'country'])['variant']
+    consistent = by_group.transform(lambda v: v.notna().all() and v.nunique() == 1)
+    for (dataset, country), n in far[~consistent].groupby(['dataset', 'country']).size().items():
+        stats[f'coordinate_signs_far_from_country_not_fixed {dataset} {country}: points'] = int(n)
+    flips = far[consistent]
+    if flips.empty:
+        return df, stats
+    variant_of = dict(zip(map(tuple, flips[keys].values.tolist()), flips['variant']))
+    row_keys = pd.Series(list(map(tuple, points[keys].values.tolist())), index=points.index)
+    row_variant = row_keys.map(variant_of).dropna()
+    for row, name in row_variant.items():
+        latitude, longitude = text[row].strip().split('|')
+        if name != 'longitude':
+            latitude = _negate(latitude)
+        if name != 'latitude':
+            longitude = _negate(longitude)
+        df.at[row, 'LatitudeandLongitude'] = f'{latitude}|{longitude}'
+    log = pd.DataFrame({'d': df.loc[row_variant.index, 'ATTRIBUTE_DatasetAccession'], 'c': points.loc[row_variant.index, 'country'],
+                        'v': row_variant})
+    for (dataset, country, name), n in log.value_counts().sort_index().items():
+        stats[f'coordinate_signs {dataset} {country}: {name} negated'] = int(n)
+    stats['coordinate_signs_rows_changed'] = len(row_variant)
+    return df, stats
+
+
 def placeholder_factor_names(df):
     """SampleGroupFreeText parts whose factor name is a template placeholder ('<enter factor name>: no drug',
     'Factor name: ...', 'NA: Responder') lose the name (sample_groups.strip_placeholder_factor_names), on all
@@ -666,6 +769,8 @@ if __name__ == '__main__':
                              'GNPS-described files)')
     parser.add_argument('--path_to_uberon_cl_po_csv', default=None,
                         help='UBERON_CL_PO_ontology.csv of prepare_ontologies.py (Plant Ontology terms of plant body parts)')
+    parser.add_argument('--path_to_countries_geojson', default=None,
+                        help="Natural Earth's Admin-0 countries (reference_data.json; coordinate signs from the Country)")
     args = parser.parse_args()
 
     # all cells as the previous step wrote them (no NA parsing: e.g. 'NA' stays 'NA')
@@ -694,6 +799,12 @@ if __name__ == '__main__':
         stats.update(source_stats)
     df, water_stats = water_kind_from_material(df)
     stats.update(water_stats)
+    if args.path_to_countries_geojson and os.path.getsize(args.path_to_countries_geojson) > 0:
+        from country_areas import CountryAreas
+        df, sign_stats = coordinate_signs_from_country(df, CountryAreas(args.path_to_countries_geojson))
+        stats.update(sign_stats)
+    elif args.path_to_countries_geojson:
+        print("  WARNING: no country outlines (reference data not available); coordinate signs not checked", flush=True)
     df, placeholder_stats = placeholder_factor_names(df)
     stats.update(placeholder_stats)
     for key, value in sorted(stats.items()):

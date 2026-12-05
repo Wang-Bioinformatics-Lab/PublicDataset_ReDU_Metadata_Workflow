@@ -67,6 +67,7 @@ process fetchReferenceData {
     path 'hp.obo', emit: hp
     path 'ecto.obo', emit: ecto
     path 'peco.obo', emit: peco
+    path 'ne_10m_admin_0_countries.geojson', emit: countries
 
     """
     python $TOOL_FOLDER/fetch_reference_data.py $DATA_FOLDER/reference_data.json $DATA_FOLDER --link_dir .
@@ -869,7 +870,8 @@ process enrich_ncbi_information {
 // Rules for every row of the final table, also the rows kept from earlier runs (final_table_rules.py):
 // personal care products, reference materials and pooled QCs, BiologicalSex of mammal samples from a body
 // part only one sex has, Plant Ontology body parts of plants and exudates (UBERON_CL_PO_ontology.csv),
-// placeholder factor names
+// coordinates that lost a minus sign (from the Country, with Natural Earth's country outlines), placeholder
+// factor names
 process finalTableRules {
     publishDir "./nf_output", mode: 'copy'
 
@@ -880,6 +882,7 @@ process finalTableRules {
     path sex_specific_parts
     path masst_refmat_evidence
     path uberon_cl_po_csv
+    path countries_geojson
 
     output:
     path 'merged_with_rules.tsv'
@@ -890,7 +893,8 @@ process finalTableRules {
     merged_with_rules.tsv \
     --path_to_sex_specific_parts ${sex_specific_parts} \
     --masst_refmat_evidence ${masst_refmat_evidence} \
-    --path_to_uberon_cl_po_csv ${uberon_cl_po_csv}
+    --path_to_uberon_cl_po_csv ${uberon_cl_po_csv} \
+    --path_to_countries_geojson ${countries_geojson}
     """
 }
 
@@ -1017,7 +1021,7 @@ workflow {
     merged_with_ncbi_ch = enrich_ncbi_information(merged_with_old_ch, ref.nodes, ref.names, ref.merged, dataFile(WIKIDATA_OTT_TABLE))
 
     // Rules for every row (needs the lineage)
-    merged_with_rules_ch = finalTableRules(merged_with_ncbi_ch, sex_specific_parts, masst_metadata_ch.refmat_evidence, uberon_cl_co_onto)
+    merged_with_rules_ch = finalTableRules(merged_with_ncbi_ch, sex_specific_parts, masst_metadata_ch.refmat_evidence, uberon_cl_co_onto, ref.countries)
 
     // Diet / FastingStatus / InternalStandardsUsed from the sample group texts; SampleGroupFreeText rules
     merged_with_text_ch = finalizeTextColumns(merged_with_rules_ch, allowed_terms, exposure_onto, old_redu_path_ch, masst_status)

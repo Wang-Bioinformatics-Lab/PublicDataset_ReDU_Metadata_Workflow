@@ -10,6 +10,7 @@ food_masst_table.csv
 food_masst_table_full.tsv
 personalCareProduct_masst_table.csv
 microbiome_masst_table.tsv
+ne_10m_admin_0_countries.geojson
 .reference_data_state.json
 .reference_data.lock
 get_data.log
