@@ -1351,6 +1351,41 @@ def parse_latitude_longitude(value):
     return '|'.join(out)
 
 
+_TRAILING_NUMBER = re.compile(r'^(.*?)(\d+)$')
+DRAG_MIN_STEPS = 3
+
+
+def undo_fill_handle_drags(values, min_steps=DRAG_MIN_STEPS):
+    """'lat|lon' values a spreadsheet's fill handle counted up, in sheet order: a run of consecutive values equal up to
+    the trailing number, which goes up by exactly 1 from one value to the next ('32.5|-117.25', '32.5|-117.26', ...
+    '32.5|-117.99', '32.5|-117.100'; rows repeating the previous value continue the run), with at least min_steps
+    steps, takes its first value, the one typed. Returns the values and the number of rows changed."""
+    texts = values.astype(str).tolist()
+    out = list(texts)
+    changed, i = 0, 0
+    while i < len(texts):
+        m = _TRAILING_NUMBER.match(texts[i])
+        if not (m and _is_redu_latlon(texts[i])):
+            i += 1
+            continue
+        prefix, last, steps, end = m.group(1), int(m.group(2)), 0, i
+        for k in range(i + 1, len(texts)):
+            if texts[k] == texts[k - 1]:
+                end = k
+                continue
+            mk = _TRAILING_NUMBER.match(texts[k])
+            if not (mk and mk.group(1) == prefix and int(mk.group(2)) == last + 1 and _is_redu_latlon(texts[k])):
+                break
+            last, steps, end = last + 1, steps + 1, k
+        if steps >= min_steps:
+            for k in range(i, end + 1):
+                changed += texts[k] != texts[i]
+                out[k] = texts[i]
+        # a run starting later in this one has fewer steps
+        i = end + 1
+    return pd.Series(out, index=values.index), changed
+
+
 def _load_ms_aliases():
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'translation_sheets', 'GNPS_MassSpectrometer_aliases.csv')
     if not os.path.exists(path):
@@ -1552,6 +1587,10 @@ def normalize_gnps_metadata(df, allowedTerm_dict, dataset_accession=None, uberon
                 return v
             return parse_latitude_longitude(v) or v
         df['LatitudeandLongitude'] = df['LatitudeandLongitude'].map(_latlon)
+        # a typed value dragged down the column with the spreadsheet's fill handle counts up its last digits
+        df['LatitudeandLongitude'], dragged = undo_fill_handle_drags(df['LatitudeandLongitude'])
+        if dragged:
+            print(f"LatitudeandLongitude: {dragged} rows of fill-handle drags take the value the drag started from")
 
     # MassSpectrometer given as a bare MS accession, as the bare label of an allowed term
     # or as a first-generation name ('Maxis_ImpactHD'; translation_sheets/GNPS_MassSpectrometer_aliases.csv)
