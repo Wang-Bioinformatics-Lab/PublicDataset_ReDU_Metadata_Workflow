@@ -20,6 +20,8 @@ before the text columns (final_text_columns.py), so also to the rows saveOlderDa
   for the body part an isolate was isolated from (IsolationSourceUBERONBodyPartName, by IsolationSourceNCBIKingdom)
 - water_kind_from_material: SampleTypeSub1 water_* of environmental water samples whose kind of water is
   stated only in ENVOEnvironmentMaterial ('river water' -> water_surface)
+- material_from_water_kind: the other way round, ENVOEnvironmentMaterial of environmental samples whose kind of
+  water / organic matter is stated only in SampleTypeSub1 (water_waste -> 'waste water')
 - coordinate_signs_from_country: LatitudeandLongitude that lost a minus sign, from the row's Country and Natural
   Earth's country outlines (--path_to_countries_geojson; a whole dataset's far-off points must take the same fix)
 - placeholder_factor_names: SampleGroupFreeText parts whose factor name is a template placeholder
@@ -639,6 +641,39 @@ def water_kind_from_material(df):
     return df, stats
 
 
+# SampleTypeSub1 of a water / organic matter sample -> the ENVO material it names (label, index of
+# ENVO_material_ontology.csv): the water kinds of WATER_MATERIAL_SUB1 (their general term) and the dissolved /
+# particulate organic matter kinds
+SUB1_MATERIAL = {'water_seawater': ('sea water', 'ENVO:00002149'), 'water_surface': ('surface water', 'ENVO:00002042'),
+                 'water_ground': ('groundwater', 'ENVO:01001004'), 'water_storm': ('stormwater', 'ENVO:01001267'),
+                 'water_waste': ('waste water', 'ENVO:00002001'),
+                 'dissolvedorganicmatter_water_saline': ('saline water', 'ENVO:00002010'),
+                 'dissolvedorganicmatter_water_freshwater': ('fresh water', 'ENVO:00002011'),
+                 'dissolvedorganicmatter_soil': ('soil', 'ENVO:00001998'),
+                 'particulateorganicmatter': ('particulate organic matter', 'ENVO:04000012')}
+
+
+def material_from_water_kind(df):
+    """ENVOEnvironmentMaterial (and its index) of environmental samples whose sheet states the kind of water or
+    organic matter only in SampleTypeSub1 (Workbench 'Wastewater' is water_waste, but no exact ENVO name, so no
+    material): the material of SUB1_MATERIAL, only where SampleType is 'environmental' and the material is missing.
+    Returns the frame and a Counter."""
+    stats = collections.Counter()
+    if any(c not in df.columns for c in ('SampleType', 'SampleTypeSub1', 'ENVOEnvironmentMaterial')):
+        return df, stats
+    material = df['SampleTypeSub1'].map(lambda v: SUB1_MATERIAL.get(v, (None, None))[0])
+    index = df['SampleTypeSub1'].map(lambda v: SUB1_MATERIAL.get(v, (None, None))[1])
+    fill = (df['SampleType'] == 'environmental') & _missing(df['ENVOEnvironmentMaterial']) & material.notna()
+    dataset = df['ATTRIBUTE_DatasetAccession'] if 'ATTRIBUTE_DatasetAccession' in df.columns else pd.Series('', index=df.index)
+    for (d, s), n in pd.DataFrame({'d': dataset[fill], 's': df.loc[fill, 'SampleTypeSub1']}).value_counts().sort_index().items():
+        stats[f'ENVOEnvironmentMaterial_from_water_kind {d} {s}'] = int(n)
+    stats['ENVOEnvironmentMaterial_from_water_kind_rows'] = int(fill.sum())
+    df.loc[fill, 'ENVOEnvironmentMaterial'] = material[fill]
+    if 'ENVOEnvironmentMaterialIndex' in df.columns:
+        df.loc[fill, 'ENVOEnvironmentMaterialIndex'] = index[fill]
+    return df, stats
+
+
 # LatitudeandLongitude in decimal degrees ('32.8663|-117.2546')
 _DECIMAL_LATLON = re.compile(r'^\s*(-?\d{1,2}(?:\.\d+)?)\|(-?\d{1,3}(?:\.\d+)?)\s*$')
 # the sign variants of a point: (name, factor of the latitude, factor of the longitude)
@@ -799,6 +834,8 @@ if __name__ == '__main__':
         stats.update(source_stats)
     df, water_stats = water_kind_from_material(df)
     stats.update(water_stats)
+    df, material_stats = material_from_water_kind(df)
+    stats.update(material_stats)
     if args.path_to_countries_geojson and os.path.getsize(args.path_to_countries_geojson) > 0:
         from country_areas import CountryAreas
         df, sign_stats = coordinate_signs_from_country(df, CountryAreas(args.path_to_countries_geojson))

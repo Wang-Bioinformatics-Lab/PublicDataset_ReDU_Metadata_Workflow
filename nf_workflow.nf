@@ -82,6 +82,8 @@ process fetchReferenceData {
 // MassIVE listing is done (so the dataset cache is asked one request at a time), while gnpsHarmonize
 // runs. If the download fails or is incomplete the file is left empty and the name matching steps
 // query the cache per dataset, as before. add_cache_columns uses it if its own download fails.
+// Downloaded in Python (fetch_dataset_cache.py): the conda environment has no curl, and the production
+// image has none a task can reach once the environment is active.
 process fetchDatasetCache {
     conda "$TOOL_FOLDER/conda_env.yml"
 
@@ -95,35 +97,14 @@ process fetchDatasetCache {
     path 'uniquemri.csv', emit: table
     // without the table the name matching is slower but still delivers this run's rows: degraded
     path 'status_fetchDatasetCache.tsv', emit: status
+    // why the table is not available (shown in the run's log)
+    path 'fetchDatasetCache_problem.txt', optional: true, emit: problem
 
     """
     started=\$(date -u +%Y-%m-%dT%H:%M:%SZ)
     status=ok
-    for attempt in 1 2 3; do
-        problem=""
-        if curl -sS --fail --speed-limit 50000 --speed-time 300 --max-time 5400 \
-                -D uniquemri.headers -o uniquemri.csv https://datasetcache.gnps2.org/dataset/uniquemri; then
-            expected=\$(grep -i '^content-length:' uniquemri.headers | tail -n 1 | tr -dc '0-9' || true)
-            actual=\$(stat -c %s uniquemri.csv)
-            if [ -n "\$expected" ] && [ "\$expected" != "\$actual" ]; then
-                problem="incomplete download: \$actual of \$expected bytes"
-            elif [ "\$(head -c 21 uniquemri.csv)" != 'usi,filepath,dataset,' ]; then
-                problem="unexpected format"
-            elif [ "\$(tail -c 1 uniquemri.csv | od -An -c | tr -d ' ')" != '\\n' ]; then
-                problem="the file does not end with a complete line"
-            fi
-        else
-            problem="download failed (curl exit \$?)"
-        fi
-        if [ -z "\$problem" ]; then break; fi
-        echo "dataset cache table, attempt \$attempt: \$problem" >&2
-        if [ \$attempt -lt 3 ]; then sleep 60; fi
-    done
-    if [ -n "\$problem" ]; then
-        echo "WARNING: dataset cache table not available (\$problem); the name matching queries the dataset cache per dataset" >&2
-        : > uniquemri.csv
-        status=degraded
-    fi
+    python $TOOL_FOLDER/fetch_dataset_cache.py uniquemri.csv --problem fetchDatasetCache_problem.txt \
+    || { status=degraded; : > uniquemri.csv; [ -s fetchDatasetCache_problem.txt ] || echo "fetch_dataset_cache.py failed" > fetchDatasetCache_problem.txt; }
     printf 'fetchDatasetCache\\tGNPS\\t%s\\t%s\\n' \$status \$started > status_fetchDatasetCache.tsv
     """
 }
@@ -1020,6 +1001,7 @@ workflow {
     (file_paths_ch, metadata_ch, download_status, overrides_ch) = downloadMetadata_massive_and_github(1)
     // the dataset cache's file table for the name matching steps, after the MassIVE listing
     dataset_cache = fetchDatasetCache(file_paths_ch)
+    dataset_cache.problem.subscribe { log.warn("GNPS: dataset cache table not available (${it.text.trim()}); the name matching queries the dataset cache per dataset") }
     (msv_metadata_ch, harmonize_status) = gnpsHarmonize(metadata_ch, uberon_cl_co_onto, doid_onto, envo_bio, envo_material, ncbi_rank_division, allowed_terms, hpo_onto, exposure_onto, ref.names, cellosaurus, ref.nodes, ref.merged)
     (gnps_metadata_ch, matchname_status) = gnpsmatchName(msv_metadata_ch, allowed_terms, dataset_cache.table)
     (gnps_metadata_instruments_ch, instruments_status) = gnpsInstruments(gnps_metadata_ch, allowed_terms)
