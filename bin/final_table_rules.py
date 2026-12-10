@@ -773,6 +773,47 @@ def coordinate_signs_from_country(df, areas):
     return df, stats
 
 
+# the example the ReDU template gives for LatitudeandLongitude (allowed_terms.json; a point on the UCSD campus),
+# which submitters keep
+TEMPLATE_EXAMPLE_POINTS = ('32.876878|-117.234459',)
+
+
+def placeholder_coordinates(df, areas):
+    """LatitudeandLongitude that is no sampling site becomes 'missing value' (the row keeps its Country): 0|0, and
+    the template's example point (TEMPLATE_EXAMPLE_POINTS) on a row whose Country lies more than SIGN_NEAR_KM from
+    it (plants from the Philippines on the UCSD campus). The example point stays on rows without a Country, with
+    one the outlines do not have (or without outlines: areas None), and with the Country it lies in. Runs before
+    coordinate_signs_from_country, which would move the example point into a Country a sign variant of it lies in.
+    Returns the frame and a Counter."""
+    stats = collections.Counter()
+    if any(c not in df.columns for c in ('ATTRIBUTE_DatasetAccession', 'LatitudeandLongitude')):
+        return df, stats
+    text = df['LatitudeandLongitude'].fillna('').astype(str).str.strip()
+    parts = text.str.extract(_DECIMAL_LATLON)
+    lat, lon = pd.to_numeric(parts[0], errors='coerce'), pd.to_numeric(parts[1], errors='coerce')
+    null_island = (lat == 0) & (lon == 0)
+    example = pd.Series(False, index=df.index)
+    if areas is not None and 'Country' in df.columns:
+        candidates = text.isin(TEMPLATE_EXAMPLE_POINTS) & ~_missing(df['Country'])
+        pairs = pd.DataFrame({'point': text[candidates], 'country': df.loc[candidates, 'Country'].astype(str).str.strip()})
+        for (point, country), index in pairs.groupby(['point', 'country']).groups.items():
+            latitude, longitude = (float(x) for x in point.split('|'))
+            distance = areas.distance_km(np.array([latitude]), np.array([longitude]), country)[0]
+            if np.isnan(distance):
+                stats[f'coordinates_template_example_country_not_in_outlines {country}'] += len(index)
+            elif distance > SIGN_NEAR_KM:
+                example.loc[index] = True
+    country = df['Country'].astype(str) if 'Country' in df.columns else pd.Series('', index=df.index)
+    for label, rows in (('0|0', null_island), ('template example, Country elsewhere', example)):
+        log = pd.DataFrame({'d': df.loc[rows, 'ATTRIBUTE_DatasetAccession'], 'c': country[rows]})
+        for (dataset, c), n in log.value_counts().sort_index().items():
+            stats[f'coordinates_placeholder {dataset} {c}: {label}'] = int(n)
+    clear = null_island | example
+    stats['coordinates_placeholder_rows'] = int(clear.sum())
+    df.loc[clear, 'LatitudeandLongitude'] = MISSING
+    return df, stats
+
+
 def placeholder_factor_names(df):
     """SampleGroupFreeText parts whose factor name is a template placeholder ('<enter factor name>: no drug',
     'Factor name: ...', 'NA: Responder') lose the name (sample_groups.strip_placeholder_factor_names), on all
@@ -836,12 +877,18 @@ if __name__ == '__main__':
     stats.update(water_stats)
     df, material_stats = material_from_water_kind(df)
     stats.update(material_stats)
+    areas = None
     if args.path_to_countries_geojson and os.path.getsize(args.path_to_countries_geojson) > 0:
         from country_areas import CountryAreas
-        df, sign_stats = coordinate_signs_from_country(df, CountryAreas(args.path_to_countries_geojson))
-        stats.update(sign_stats)
+        areas = CountryAreas(args.path_to_countries_geojson)
     elif args.path_to_countries_geojson:
-        print("  WARNING: no country outlines (reference data not available); coordinate signs not checked", flush=True)
+        print("  WARNING: no country outlines (reference data not available); coordinate signs and the template's "
+              "example point not checked", flush=True)
+    df, site_stats = placeholder_coordinates(df, areas)
+    stats.update(site_stats)
+    if areas is not None:
+        df, sign_stats = coordinate_signs_from_country(df, areas)
+        stats.update(sign_stats)
     df, placeholder_stats = placeholder_factor_names(df)
     stats.update(placeholder_stats)
     for key, value in sorted(stats.items()):
