@@ -814,6 +814,7 @@ process applyOverrides {
     path doid_csv
     path hpo_csv
     path ncbi_rank_division
+    path exposure_csv
 
     output:
     path 'merged_with_overrides.tsv', emit: merged
@@ -833,6 +834,8 @@ process applyOverrides {
     --path_to_doid_csv ${doid_csv} \
     --path_to_hpo_csv ${hpo_csv} \
     --path_ncbi_rank_division ${ncbi_rank_division} \
+    --path_to_exposure_csv ${exposure_csv} \
+    --path_to_gfop_csv $TOOL_FOLDER/translation_sheets/GFOP_food_ontology.csv \
     --report overrides_report.tsv \
     --used overrides_used.tsv
     """
@@ -1056,7 +1059,7 @@ workflow {
     previous_overrides = file(params.old_redu).resolveSibling('overrides_used.tsv')
     overrides = applyOverrides(save_older.merged, overrides_ch,
         previous_overrides.exists() ? previous_overrides : dataFile('empty_redu.tsv'), allowed_terms,
-        envo_bio, envo_material, uberon_cl_co_onto, doid_onto, hpo_onto, ncbi_rank_division)
+        envo_bio, envo_material, uberon_cl_co_onto, doid_onto, hpo_onto, ncbi_rank_division, exposure_onto)
     merged_with_old_ch = overrides.merged
 
     // Enrich NCBI information
