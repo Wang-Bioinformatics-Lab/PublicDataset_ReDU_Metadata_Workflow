@@ -3223,8 +3223,8 @@ def _norm_label(text):
 
 def _drop_label_subject_ids(df):
     """Subject IDs that are labels rather than identifiers become '': values naming a
-    sample category ('Plasma Study Sample', 'Quality Control'), values equal to one of
-    the sample's own metadata values (a group such as 'wild-type' or the sample source),
+    sample category ('Plasma Study Sample', 'Quality Control'), values with a letter equal to one
+    of the sample's own metadata values (a group such as 'wild-type' or the sample source),
     and a study whose samples all carry one and the same Subject ID. Also group labels
     (_group_label_subject_ids)."""
     sid = df['SubjectIdentifierAsRecorded'].fillna('').astype(str).str.strip()
@@ -3234,7 +3234,10 @@ def _drop_label_subject_ids(df):
     is_meta = ~key_l.map(lambda k: k in _EXACT_RAW_KEYS or is_variant_raw_file_key(k)) & (key_l != 'sample id')
     own_values = (df.loc[is_meta, ['filename', 'Value']].assign(v=lambda t: t['Value'].astype(str).str.strip().str.lower())
                   .groupby('filename')['v'].agg(set))
-    bad |= pd.Series([v != '' and v in own_values.get(f, set()) for f, v in zip(df['filename'], low)], index=df.index)
+    # (only Subject IDs with a letter: a number equal to one of the sample's numbers is an identifier that happens
+    # to match its run order or a count, ST003493: subject 21 of the sample with Analysis_Order=21)
+    bad |= pd.Series([v != '' and re.search(r'[a-z]', v) is not None and v in own_values.get(f, set())
+                      for f, v in zip(df['filename'], low)], index=df.index)
     per_sample = pd.DataFrame({'filename': df['filename'], 'sid': low}).query("sid != ''").drop_duplicates()
     if per_sample['filename'].nunique() > 1 and per_sample['sid'].nunique() == 1:
         bad |= low != ''

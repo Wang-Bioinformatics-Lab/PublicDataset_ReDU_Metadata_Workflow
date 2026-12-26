@@ -11,8 +11,12 @@ line; lines starting with # are comments.
   where      optional: only the files whose other columns have these values ('LatitudeandLongitude=0.3994|-50.4888';
              several joined by ' && ')
   column     the ReDU column to set. Not the columns that identify the file (filename, USI, the dataset,
-             DataSource) or are set from others (Index columns, NCBIRank / NCBIDivision, the lineage); an ontology
-             term (ENVO, UBERON, DOID, HPO) also sets its Index column, NCBITaxonomy also NCBIRank / NCBIDivision
+             DataSource) or are set from others (Index columns, NCBIRank / NCBIDivision, the lineage,
+             UniqueSubjectID, the exposure agent); an ontology term (ENVO, UBERON, DOID, HPO) also sets its Index
+             column, NCBITaxonomy also NCBIRank / NCBIDivision, Exposure (an ECTO / PECO term) also ExposureIndex and
+             OrganismExposureAgent(Index), FoodOntologyTerm (GFOP) also FoodOntologyIndex,
+             SubjectIdentifierAsRecorded also UniqueSubjectID (<dataset>_<subject>), AgeInYears also LifeStage (the
+             age bracket, human rows only). ComorbidityListDOIDIndex takes current DOID IDs joined by |. AgeInYears, BodyMassIndex and TimePointHoursRelativeToEvent take numbers
   old_value  optional: the value the file must still have; once the source changes it, the line no longer
              applies and the report shows it as stale. Empty: whatever value the file has
   new_value  the value; 'missing value' clears the field. Columns with a vocabulary take only its terms
@@ -29,6 +33,7 @@ GITHUB_FETCH_FAILED in the folder), the overrides_used.tsv of the previous run (
         --path_to_envo_biome_csv ENVO_biome_ontology.csv --path_to_envo_material_csv ENVO_material_ontology.csv \\
         --path_to_uberon_cl_po_csv UBERON_CL_PO_ontology.csv --path_to_doid_csv DOID_ontology.csv \\
         --path_to_hpo_csv HPO_ontology.csv --path_ncbi_rank_division NCBI_Rank_Division.csv \\
+        --path_to_exposure_csv Exposure_ontology.csv --path_to_gfop_csv translation_sheets/GFOP_food_ontology.csv \\
         --report overrides_report.tsv --used overrides_used.tsv
 """
 import argparse
@@ -42,7 +47,8 @@ import re
 
 import pandas as pd
 
-from ncbi_database import write_tsv_atomic
+from ncbi_database import single_taxid_series, write_tsv_atomic
+from REDU_conversion_functions import age_category
 
 MISSING = 'missing value'
 FIELDS = ['filename', 'where', 'column', 'old_value', 'new_value', 'reason']
@@ -67,10 +73,15 @@ ONTOLOGY_TERMS = {
 DERIVED = {index for index, _, _ in ONTOLOGY_TERMS.values()} | {
     'NCBIRank', 'NCBIDivision', 'NCBISuperkingdom', 'NCBIKingdom', 'NCBIPhylum', 'NCBIClass', 'NCBIOrder', 'NCBIFamily',
     'NCBIGenus', 'NCBISpecies', 'IsolationSourceNCBIKingdom', 'IsolationSourceNCBIPhylum', 'OpenTreeOfLifeTaxonomyID',
-    'UniqueSubjectID', 'HealthStatusDerived', 'BioSampleSequencing', 'classification', 'MS2spectra_count'}
+    'UniqueSubjectID', 'HealthStatusDerived', 'BioSampleSequencing', 'classification', 'MS2spectra_count',
+    'ExposureIndex', 'OrganismExposureAgent', 'OrganismExposureAgentIndex', 'FoodOntologyIndex'}
 # term columns whose other columns this step does not set (yet)
-NOT_SUPPORTED = {'Exposure', 'ExposureIndex', 'OrganismExposureAgent', 'OrganismExposureAgentIndex',
-                 'CellLine', 'CellLineIndex', 'FoodOntologyTerm', 'FoodOntologyIndex'}
+NOT_SUPPORTED = {'CellLine', 'CellLineIndex'}
+# columns set with others: Exposure -> (ExposureIndex, OrganismExposureAgentIndex, OrganismExposureAgent) of the
+# ECTO / PECO table; FoodOntologyTerm -> FoodOntologyIndex of the GFOP sheet
+EXPOSURE_COLUMNS = ('ExposureIndex', 'OrganismExposureAgentIndex', 'OrganismExposureAgent')
+NUMERIC = ('DepthorAltitudeMeters', 'YearOfAnalysis', 'AgeInYears', 'BodyMassIndex', 'TimePointHoursRelativeToEvent')
+HUMAN_TAXON_ID = '9606'
 # columns with a vocabulary (allowed_terms.json) that a new value must be a term of
 VOCABULARY = ['SampleType', 'SampleTypeSub1', 'SampleCollectionMethod', 'SampleExtractionMethod', 'InternalStandardsUsed',
               'MassSpectrometer', 'IonizationSourceAndPolarity', 'ChromatographyAndPhase', 'BiologicalSex', 'TermsofPosition',
@@ -121,15 +132,33 @@ def read_previous(path):
 class Values:
     """Checks a new value of a column and gives the columns set with it."""
 
-    def __init__(self, allowed_terms, ontologies, ncbi_rank_division):
+    def __init__(self, allowed_terms, ontologies, ncbi_rank_division, exposure=None, gfop=None):
         self.vocabulary = {c: set(allowed_terms[c]['allowed_values']) for c in VOCABULARY
                            if c in allowed_terms and allowed_terms[c].get('allowed_values')}
+        # Exposure: allowed terms of the ECTO / PECO table, with their index and agent (missing value without one)
+        self.exposure = None
+        if exposure is not None:
+            allowed = set(allowed_terms.get('Exposure', {}).get('allowed_values') or [])
+            t = exposure.drop_duplicates('Label')
+            t = t[t['Label'].isin(allowed)] if allowed else t
+            self.exposure = {label: tuple((str(r.get(c, '')) or MISSING) for c in EXPOSURE_COLUMNS)
+                             for label, r in zip(t['Label'].astype(str), t.to_dict('records'))}
+        self.food = None
+        if gfop is not None:
+            allowed = set(allowed_terms.get('FoodOntologyTerm', {}).get('allowed_values') or [])
+            t = gfop.drop_duplicates('Label')
+            self.food = {label: index for label, index in zip(t['Label'].astype(str), t['FoodOntologyIndex'].astype(str))
+                         if not allowed or label in allowed}
         self.index_of = {}
         for column, (_, table, index_column) in ONTOLOGY_TERMS.items():
             frame = ontologies.get(table)
             if frame is not None:
                 labels = frame[['Label', index_column]].dropna().drop_duplicates('Label')
                 self.index_of[column] = dict(zip(labels['Label'].astype(str), labels[index_column].astype(str)))
+        # ComorbidityListDOIDIndex: current DOID classes
+        doid = ontologies.get('doid')
+        self.doid_ids = set(doid['DOIDOntologyIndex'].dropna().astype(str).str.strip()) \
+            if doid is not None and 'DOIDOntologyIndex' in doid.columns else None
         self.rank_division = None
         if ncbi_rank_division is not None:
             t = ncbi_rank_division.drop_duplicates('TaxonID')
@@ -143,7 +172,33 @@ class Values:
                 out[ONTOLOGY_TERMS[column][0]] = MISSING
             if column == 'NCBITaxonomy':
                 out.update({'NCBIRank': MISSING, 'NCBIDivision': MISSING})
+            if column == 'Exposure':
+                out.update({c: MISSING for c in EXPOSURE_COLUMNS})
+            if column == 'FoodOntologyTerm':
+                out['FoodOntologyIndex'] = MISSING
             return out
+        if column == 'ComorbidityListDOIDIndex':
+            ids = value.split('|')
+            if not all(re.fullmatch(r'DOID:\d+', i) for i in ids) or len(set(ids)) != len(ids):
+                return f"'{value}' is not DOID IDs joined by |"
+            if self.doid_ids is None:
+                return 'no DOID table to check the IDs'
+            unknown = [i for i in ids if i not in self.doid_ids]
+            if unknown:
+                return f"{', '.join(unknown)} is no current DOID class"
+            return {column: value}
+        if column == 'Exposure':
+            if self.exposure is None:
+                return 'no exposure ontology table to check the term'
+            if value not in self.exposure:
+                return f"'{value}' is no allowed ECTO / PECO term of Exposure"
+            return {column: value, **dict(zip(EXPOSURE_COLUMNS, self.exposure[value]))}
+        if column == 'FoodOntologyTerm':
+            if self.food is None:
+                return 'no GFOP sheet to check the term'
+            if value not in self.food:
+                return f"'{value}' is no allowed GFOP term of FoodOntologyTerm"
+            return {column: value, 'FoodOntologyIndex': self.food[value]}
         if column in ONTOLOGY_TERMS:
             index = self.index_of.get(column, {}).get(value)
             if index is None:
@@ -170,7 +225,7 @@ class Values:
             m = _LATLON.match(value)
             if not m or abs(float(m.group(1))) > 90 or abs(float(m.group(2))) > 180:
                 return f"'{value}' is not 'latitude|longitude' in decimal degrees"
-        if column in ('DepthorAltitudeMeters', 'YearOfAnalysis') and not _NUMBER.match(value):
+        if column in NUMERIC and not _NUMBER.match(value):
             return f"'{value}' is not a number"
         return {column: value}
 
@@ -249,6 +304,21 @@ def apply(df, lines, values):
                 df[target] = MISSING
                 columns.add(target)
             df.loc[index[change.values], target] = value
+        changed = index[change.values]
+        if column == 'SubjectIdentifierAsRecorded' and len(changed):
+            # (as the converters build it: <dataset>_<subject>)
+            if 'UniqueSubjectID' not in columns:
+                df['UniqueSubjectID'] = MISSING
+                columns.add('UniqueSubjectID')
+            df.loc[changed, 'UniqueSubjectID'] = MISSING if new_value == MISSING else f"{line['dataset']}_{new_value}"
+        if column == 'AgeInYears' and len(changed) and 'NCBITaxonomy' in columns:
+            # the age bracket, on human rows only (final_table_rules.life_stage_humans_only)
+            human = changed[(single_taxid_series(df.loc[changed, 'NCBITaxonomy'].astype(str)) == HUMAN_TAXON_ID).values]
+            if len(human):
+                if 'LifeStage' not in columns:
+                    df['LifeStage'] = MISSING
+                    columns.add('LifeStage')
+                df.loc[human, 'LifeStage'] = (age_category(new_value) or MISSING) if new_value != MISSING else MISSING
         record['files_changed'], record['files_already_set'], record['files_other_value'] = int(change.sum()), int(already.sum()), int(other.sum())
         if other.any():
             record['note'] = 'other values: ' + '; '.join(f'{v} ({n})' for v, n in current[other].value_counts().head(3).items())
@@ -274,6 +344,8 @@ if __name__ == '__main__':
     parser.add_argument('--path_to_doid_csv', default=None)
     parser.add_argument('--path_to_hpo_csv', default=None)
     parser.add_argument('--path_ncbi_rank_division', default=None)
+    parser.add_argument('--path_to_exposure_csv', default=None, help='Exposure_ontology.csv of prepare_ontologies.py')
+    parser.add_argument('--path_to_gfop_csv', default=None, help='translation_sheets/GFOP_food_ontology.csv')
     parser.add_argument('--report', default='overrides_report.tsv')
     parser.add_argument('--used', default='overrides_used.tsv')
     args = parser.parse_args()
@@ -293,7 +365,8 @@ if __name__ == '__main__':
     ontologies = {'envo_biome': table(args.path_to_envo_biome_csv), 'envo_material': table(args.path_to_envo_material_csv),
                   'uberon': table(args.path_to_uberon_cl_po_csv), 'doid': table(args.path_to_doid_csv),
                   'hpo': table(args.path_to_hpo_csv)}
-    values = Values(allowed_terms, ontologies, table(args.path_ncbi_rank_division))
+    values = Values(allowed_terms, ontologies, table(args.path_ncbi_rank_division),
+                    exposure=table(args.path_to_exposure_csv), gfop=table(args.path_to_gfop_csv))
 
     # all cells as the previous step wrote them (no NA parsing)
     df = pd.read_csv(args.input_tsv, sep='\t', dtype=str, keep_default_na=False, na_filter=False, low_memory=False)
