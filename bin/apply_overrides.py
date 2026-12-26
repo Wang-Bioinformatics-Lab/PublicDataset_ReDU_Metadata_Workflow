@@ -16,7 +16,7 @@ line; lines starting with # are comments.
              column, NCBITaxonomy also NCBIRank / NCBIDivision, Exposure (an ECTO / PECO term) also ExposureIndex and
              OrganismExposureAgent(Index), FoodOntologyTerm (GFOP) also FoodOntologyIndex,
              SubjectIdentifierAsRecorded also UniqueSubjectID (<dataset>_<subject>), AgeInYears also LifeStage (the
-             age bracket, human rows only). AgeInYears, BodyMassIndex and TimePointHoursRelativeToEvent take numbers
+             age bracket, human rows only). ComorbidityListDOIDIndex takes current DOID IDs joined by |. AgeInYears, BodyMassIndex and TimePointHoursRelativeToEvent take numbers
   old_value  optional: the value the file must still have; once the source changes it, the line no longer
              applies and the report shows it as stale. Empty: whatever value the file has
   new_value  the value; 'missing value' clears the field. Columns with a vocabulary take only its terms
@@ -155,6 +155,10 @@ class Values:
             if frame is not None:
                 labels = frame[['Label', index_column]].dropna().drop_duplicates('Label')
                 self.index_of[column] = dict(zip(labels['Label'].astype(str), labels[index_column].astype(str)))
+        # ComorbidityListDOIDIndex: current DOID classes
+        doid = ontologies.get('doid')
+        self.doid_ids = set(doid['DOIDOntologyIndex'].dropna().astype(str).str.strip()) \
+            if doid is not None and 'DOIDOntologyIndex' in doid.columns else None
         self.rank_division = None
         if ncbi_rank_division is not None:
             t = ncbi_rank_division.drop_duplicates('TaxonID')
@@ -173,6 +177,16 @@ class Values:
             if column == 'FoodOntologyTerm':
                 out['FoodOntologyIndex'] = MISSING
             return out
+        if column == 'ComorbidityListDOIDIndex':
+            ids = value.split('|')
+            if not all(re.fullmatch(r'DOID:\d+', i) for i in ids) or len(set(ids)) != len(ids):
+                return f"'{value}' is not DOID IDs joined by |"
+            if self.doid_ids is None:
+                return 'no DOID table to check the IDs'
+            unknown = [i for i in ids if i not in self.doid_ids]
+            if unknown:
+                return f"{', '.join(unknown)} is no current DOID class"
+            return {column: value}
         if column == 'Exposure':
             if self.exposure is None:
                 return 'no exposure ontology table to check the term'
