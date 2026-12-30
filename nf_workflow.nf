@@ -29,6 +29,13 @@ CELLOSAURUS_TABLE = 'cellosaurus_56.0_cell_lines.tsv.gz'
 // fetch date, sha256 and the CC0 license are in data/wikidata_ncbi_ott_<date>.json.
 WIKIDATA_OTT_TABLE = 'wikidata_ncbi_ott_2026-10-21.tsv.gz'
 
+// Which files GNPS2 holds (GNPS2FileStatus / GNPS2FilePath of each row; gnps2_availability.py): the GNPS2 file
+// store (the Wang Lab fileserver's datasets/ folder, with MassIVE/, MTBLS/, ST/, ...) mounted on the machine
+// that runs the workflow, or a listing of it (TSV: repository, dataset, path, made by
+// bin/list_gnps2_fileserver.py) for runs without the store. Empty: not checked (rows keep the status of
+// earlier runs). Rows stay those of the repositories' file lists either way.
+params.gnps2_files = ''
+
 
 // First step: sets up all reference data in data/ (ontologies, NCBI taxonomy, MASST
 // tables) in the versions pinned in data/reference_data.json (url + sha256), i.e. the
@@ -980,6 +987,39 @@ process finalizeTextColumns {
 }
 
 
+// GNPS2FileStatus / GNPS2FilePath of every row from the GNPS2 file store or its listing (params.gnps2_files),
+// and per dataset how many of its files GNPS2 holds (gnps2_availability_by_dataset.tsv). Not cached: the
+// store changes between runs. Walked from a mounted store, the listing used is published too (gnps2_files.tsv).
+process gnps2Availability {
+    publishDir "./nf_output", mode: 'copy', saveAs: { name -> name == 'merged_with_gnps2_files.tsv' ? null : name }
+
+    cache false
+
+    conda "$TOOL_FOLDER/conda_env.yml"
+
+    input:
+    path merged_ch
+    // (a string, not a path: a mounted store is read in place, not staged)
+    val gnps2_files
+
+    output:
+    path 'merged_with_gnps2_files.tsv', emit: merged
+    path 'gnps2_availability_by_dataset.tsv'
+    path 'gnps2_files.tsv', optional: true
+
+    script:
+    def source = gnps2_files ? "--gnps2_files '${file(gnps2_files).toAbsolutePath()}'" : ''
+    """
+    python $TOOL_FOLDER/gnps2_availability.py \
+    ${merged_ch} \
+    merged_with_gnps2_files.tsv \
+    ${source} \
+    --listing_output gnps2_files.tsv \
+    --summary_output gnps2_availability_by_dataset.tsv
+    """
+}
+
+
 // Files tracked in data/ (allowed terms seed, Cellosaurus table, Wikidata OTT table); fail early with a clear message if one is missing
 def dataFile(name) {
     file("$DATA_FOLDER/$name", checkIfExists: true)
@@ -1068,8 +1108,13 @@ workflow {
     // Diet / FastingStatus / InternalStandardsUsed from the sample group texts; SampleGroupFreeText rules
     merged_with_text_ch = finalizeTextColumns(merged_with_rules_ch, allowed_terms, exposure_onto, old_redu_path_ch, masst_status)
 
+    // Which files GNPS2 holds (from the mounted store or a listing of it, params.gnps2_files)
+    if (params.gnps2_files && !file(params.gnps2_files).exists())
+        error("--gnps2_files ${params.gnps2_files}: no such directory or file")
+    merged_with_gnps2_ch = gnps2Availability(merged_with_text_ch, params.gnps2_files).merged
+
     // Add Cache columns
-    (cache_enriched_metadata, cache_enriched_parquet) = add_cache_columns(merged_with_text_ch, dataset_cache.table)
+    (cache_enriched_metadata, cache_enriched_parquet) = add_cache_columns(merged_with_gnps2_ch, dataset_cache.table)
 
     // Each repository's last update (source_summary.tsv), from the summary written with the --old_redu table (none,
     // e.g. without --old_redu: data/empty_redu.tsv stands in, it has no last_update); one line per repository at the end
