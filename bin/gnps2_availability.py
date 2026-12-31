@@ -1,15 +1,17 @@
 """Which files of the ReDU table GNPS2 holds: the columns GNPS2FileStatus and GNPS2FilePath.
 
-GNPS2's tools read dataset files from one file store (the Wang Lab fileserver), laid out as
+GNPS2's tools read dataset files from one file store, mounted on GNPS2's machines at /data/datasets/server
+(the fileserver https://fileserver.wanglab.science/datasets/ serves the same tree), laid out as
 <FOLDER>/<ACCESSION>/<dataset-relative path>, e.g. MassIVE/MSV000084951/ccms_peak/a.mzML. Its copy of a
 dataset mixes the repository's files, GNPS2's own conversions (ccms_peak/ of MassIVE) and centroid mzML
 from the GNPS2 conversion pipeline (gnps2_converted/<path of the vendor file with .mzML>).
 
-The files GNPS2 holds come from either
-  - the file store itself, mounted on the machine that runs the workflow (--gnps2_files <directory>, the
-    folder holding MassIVE/, MTBLS/, ST/, ...): walked here, and written out as a listing (--listing_output);
-  - or such a listing (--gnps2_files <file>.tsv: repository, dataset, path; made from a mounted file store
-    by this script, or over HTTP by list_gnps2_fileserver.py), so the workflow can be tested without the store.
+The files GNPS2 holds come from --gnps2_files:
+  - a directory: the file store, walked here (in production the workflow runs on GNPS2 with the store at
+    /data/datasets/server); --listing_output writes what was found as a list of absolute paths;
+  - a file: such a list, one absolute path per line (vendor folders such as .d with a trailing '/'), e.g. made
+    on GNPS2 with --list, or over HTTP by list_gnps2_fileserver.py, for runs elsewhere (development, tests).
+    Repository, dataset and path are read from the <FOLDER>/<ACCESSION>/ part of each path, whatever the root.
 
 Each row keeps the file the repository lists (filename / USI are not changed). It gets
   GNPS2FileStatus  'same file on GNPS2'      the file at the repository's path
@@ -22,12 +24,11 @@ A file of the same name elsewhere in the dataset is not taken for the row's file
 polarity, tissue or batch); --summary_output counts such files per dataset as GNPS2 files not in ReDU.
 
 Usage:
-  gnps2_availability.py table.tsv output.tsv --gnps2_files <directory or listing.tsv>
-      [--listing_output gnps2_files.tsv] [--summary_output gnps2_availability_by_dataset.tsv]
-  gnps2_availability.py --list <directory> listing.tsv     (only the listing of a mounted file store)
+  gnps2_availability.py table.tsv output.tsv --gnps2_files </data/datasets/server or a list of paths>
+      [--listing_output gnps2_files.txt] [--summary_output gnps2_availability_by_dataset.tsv]
+  gnps2_availability.py --list /data/datasets/server gnps2_files.txt   (only the list of a mounted store)
 """
 import argparse
-import csv
 import os
 import sys
 from collections import Counter, defaultdict
@@ -39,6 +40,8 @@ import pandas as pd
 REPOSITORY_FOLDERS = {'MSV': 'MassIVE', 'MTBLS': 'MTBLS', 'ST': 'ST', 'MPST': 'MBPOST', 'KAP': 'KMAP',
                       'NORMAN': 'NORMAN'}
 LISTING_COLUMNS = ['repository', 'dataset', 'path', 'extension']
+# where GNPS2's machines mount the file store
+DEFAULT_ROOT = '/data/datasets/server'
 
 # MS data: vendor folders (one entry each, not walked into) and files; open formats and archives of them.
 # Unfinished copies (.partial), peak lists (.mgf) and other files are not listed.
@@ -97,18 +100,53 @@ def walk_file_store(root):
     return pd.DataFrame(rows, columns=LISTING_COLUMNS)
 
 
+def parse_path(line):
+    """(repository, dataset, dataset-relative path, extension) of one absolute path of the file store, or
+    None: the first segment that is a repository folder is followed by the accession and the path."""
+    is_folder = line.endswith('/')
+    parts = [p for p in line.strip().split('/') if p]
+    folders = set(REPOSITORY_FOLDERS.values())
+    for i, part in enumerate(parts[:-2]):
+        if part in folders:
+            name = parts[-1]
+            extension = data_extension(name)
+            path = '/'.join(parts[i + 2:]) + ('/' if is_folder else '')
+            return part, parts[i + 1], path, (extension + '/' if is_folder and extension else extension)
+    return None
+
+
 def read_listing(path):
-    listing = pd.read_csv(path, sep='\t', dtype=str, keep_default_na=False, quoting=csv.QUOTE_NONE)
-    missing = {'repository', 'dataset', 'path'} - set(listing.columns)
-    if missing:
-        raise ValueError(f"{path}: not a GNPS2 file listing (no column {', '.join(sorted(missing))})")
-    if listing.empty:
-        raise ValueError(f"{path}: the GNPS2 file listing is empty")
-    return listing
+    """The list of absolute paths of the file store (one per line) as (repository, dataset, path, extension)."""
+    rows, unreadable = [], []
+    with open(path, encoding='utf-8') as handle:
+        for line in handle:
+            line = line.rstrip('\r\n')
+            if not line.strip():
+                continue
+            parsed = parse_path(line)
+            if parsed is None:
+                unreadable.append(line)
+            else:
+                rows.append(parsed)
+    if not rows:
+        raise ValueError(f"{path}: no path of the form <root>/<{'|'.join(sorted(set(REPOSITORY_FOLDERS.values())))}>"
+                         f"/<accession>/<file> (a list of the file store's absolute paths, one per line)")
+    if unreadable:
+        print(f"WARNING: {len(unreadable)} lines of {path} are no path of a dataset file and are not used, "
+              f"e.g. {unreadable[0]!r}", file=sys.stderr)
+    return pd.DataFrame(rows, columns=LISTING_COLUMNS)
+
+
+def write_listing(listing, root, path):
+    """The listing as absolute paths under root, one per line (the format read_listing reads)."""
+    root = os.path.abspath(root).rstrip('/')
+    with open(path, 'w', encoding='utf-8') as handle:
+        handle.writelines(f"{root}/{r}/{d}/{p}\n" for r, d, p in
+                          zip(listing['repository'], listing['dataset'], listing['path']))
 
 
 def load_gnps2_files(source):
-    """The listing of the files GNPS2 holds, from a mounted file store (a directory) or a listing file."""
+    """The listing of the files GNPS2 holds, from a mounted file store (a directory) or a list of its paths."""
     if os.path.isdir(source):
         listing = walk_file_store(source)
         if listing.empty:
@@ -235,14 +273,15 @@ def main():
     parser.add_argument('output', help='the table with GNPS2FileStatus / GNPS2FilePath; with --list: the listing')
     parser.add_argument('--list', action='store_true', help='only write the listing of a mounted file store')
     parser.add_argument('--gnps2_files', default='',
-                        help='the mounted file store (directory) or a listing of it (TSV); none: not checked')
-    parser.add_argument('--listing_output', help='write the listing used here (when walked from a directory)')
+                        help=f'the mounted file store (directory, on GNPS2 {DEFAULT_ROOT}) or a list of its absolute '
+                             'paths (file); none: not checked')
+    parser.add_argument('--listing_output', help='write the files found as a list of absolute paths (when walked from a directory)')
     parser.add_argument('--summary_output', help='per-dataset counts (TSV)')
     args = parser.parse_args()
 
     if args.list:
         listing = walk_file_store(args.input)
-        listing.to_csv(args.output, sep='\t', index=False, quoting=csv.QUOTE_NONE, escapechar='\\')
+        write_listing(listing, args.input, args.output)
         print(f"{len(listing)} MS data files in {listing['dataset'].nunique()} datasets")
         return
 
@@ -251,9 +290,9 @@ def main():
     if args.gnps2_files:
         listing, walked = load_gnps2_files(args.gnps2_files)
         print(f"GNPS2 files: {len(listing)} MS data files in {listing['dataset'].nunique()} datasets "
-              f"({'walked from ' if walked else 'listing '}{args.gnps2_files})")
+              f"({'walked from ' if walked else 'list of paths '}{args.gnps2_files})")
         if args.listing_output and walked:
-            listing.to_csv(args.listing_output, sep='\t', index=False, quoting=csv.QUOTE_NONE, escapechar='\\')
+            write_listing(listing, args.gnps2_files, args.listing_output)
     else:
         print("No GNPS2 file store or listing given (--gnps2_files): GNPS2FileStatus is 'not checked' "
               "on rows without a status from an earlier run")

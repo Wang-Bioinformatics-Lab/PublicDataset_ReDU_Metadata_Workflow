@@ -30,11 +30,13 @@ CELLOSAURUS_TABLE = 'cellosaurus_56.0_cell_lines.tsv.gz'
 WIKIDATA_OTT_TABLE = 'wikidata_ncbi_ott_2026-10-21.tsv.gz'
 
 // Which files GNPS2 holds (GNPS2FileStatus / GNPS2FilePath of each row; gnps2_availability.py): the GNPS2 file
-// store (the Wang Lab fileserver's datasets/ folder, with MassIVE/, MTBLS/, ST/, ...) mounted on the machine
-// that runs the workflow, or a listing of it (TSV: repository, dataset, path, made by
-// bin/list_gnps2_fileserver.py) for runs without the store. Empty: not checked (rows keep the status of
-// earlier runs). Rows stay those of the repositories' file lists either way.
-params.gnps2_files = ''
+// store as mounted on GNPS2's machines (MassIVE/, MTBLS/, ST/, ... under /data/datasets/server; the workflow
+// runs there in production), or for development elsewhere a list of the store's absolute paths, one per line
+// (made by bin/list_gnps2_fileserver.py, or on GNPS2 by gnps2_availability.py --list). Empty, or the default
+// folder missing (not on GNPS2): not checked, rows keep the status of earlier runs. Rows stay those of the
+// repositories' file lists either way.
+GNPS2_FILE_STORE = '/data/datasets/server'
+params.gnps2_files = GNPS2_FILE_STORE
 
 
 // First step: sets up all reference data in data/ (ontologies, NCBI taxonomy, MASST
@@ -989,7 +991,8 @@ process finalizeTextColumns {
 
 // GNPS2FileStatus / GNPS2FilePath of every row from the GNPS2 file store or its listing (params.gnps2_files),
 // and per dataset how many of its files GNPS2 holds (gnps2_availability_by_dataset.tsv). Not cached: the
-// store changes between runs. Walked from a mounted store, the listing used is published too (gnps2_files.tsv).
+// store changes between runs. Walked from a mounted store, the files found are published too (gnps2_files.txt,
+// absolute paths: the format --gnps2_files takes as a file).
 process gnps2Availability {
     publishDir "./nf_output", mode: 'copy', saveAs: { name -> name == 'merged_with_gnps2_files.tsv' ? null : name }
 
@@ -1005,7 +1008,7 @@ process gnps2Availability {
     output:
     path 'merged_with_gnps2_files.tsv', emit: merged
     path 'gnps2_availability_by_dataset.tsv'
-    path 'gnps2_files.tsv', optional: true
+    path 'gnps2_files.txt', optional: true
 
     script:
     def source = gnps2_files ? "--gnps2_files '${file(gnps2_files).toAbsolutePath()}'" : ''
@@ -1014,7 +1017,7 @@ process gnps2Availability {
     ${merged_ch} \
     merged_with_gnps2_files.tsv \
     ${source} \
-    --listing_output gnps2_files.tsv \
+    --listing_output gnps2_files.txt \
     --summary_output gnps2_availability_by_dataset.tsv
     """
 }
@@ -1108,10 +1111,16 @@ workflow {
     // Diet / FastingStatus / InternalStandardsUsed from the sample group texts; SampleGroupFreeText rules
     merged_with_text_ch = finalizeTextColumns(merged_with_rules_ch, allowed_terms, exposure_onto, old_redu_path_ch, masst_status)
 
-    // Which files GNPS2 holds (from the mounted store or a listing of it, params.gnps2_files)
-    if (params.gnps2_files && !file(params.gnps2_files).exists())
-        error("--gnps2_files ${params.gnps2_files}: no such directory or file")
-    merged_with_gnps2_ch = gnps2Availability(merged_with_text_ch, params.gnps2_files).merged
+    // Which files GNPS2 holds (the mounted store, or a list of its paths: params.gnps2_files)
+    def gnps2_files = params.gnps2_files ?: ''
+    if (gnps2_files && !file(gnps2_files).exists()) {
+        if (gnps2_files != GNPS2_FILE_STORE)
+            error("--gnps2_files ${gnps2_files}: no such directory or file")
+        log.warn("GNPS2 file store ${GNPS2_FILE_STORE} not found (not on GNPS2?): GNPS2FileStatus not checked; " +
+                 "elsewhere pass a list of its paths with --gnps2_files")
+        gnps2_files = ''
+    }
+    merged_with_gnps2_ch = gnps2Availability(merged_with_text_ch, gnps2_files).merged
 
     // Add Cache columns
     (cache_enriched_metadata, cache_enriched_parquet) = add_cache_columns(merged_with_gnps2_ch, dataset_cache.table)

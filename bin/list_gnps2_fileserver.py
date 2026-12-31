@@ -1,14 +1,16 @@
-"""Listing of the MS data files GNPS2 holds, read over HTTP from the Wang Lab fileserver
-(https://fileserver.wanglab.science/datasets/), in the format gnps2_availability.py --gnps2_files takes
-(repository, dataset, path, extension). Not run by the workflow: on the GNPS2 machine the workflow reads the
-mounted file store itself. This makes a stand-in listing for runs elsewhere (tests).
+"""List of the MS data files GNPS2 holds, read over HTTP from the Wang Lab fileserver
+(https://fileserver.wanglab.science/datasets/, the same tree GNPS2's machines mount at /data/datasets/server),
+in the format gnps2_availability.py --gnps2_files takes: one absolute path per line, as on GNPS2 (--root,
+default /data/datasets/server). Not run by the workflow: on GNPS2 the workflow walks the mounted store
+itself. This makes the stand-in list for runs elsewhere (development, tests).
 
 Read-only; HTTP basic auth (user 'datasets', password in the environment variable FILESERVER_PW, sent to no
 other host). Resumable: one shard per dataset in <output>.shards/, written when the dataset is complete; the
 listing is joined from them at the end. A listing that fails (not a 404) is retried, then reported, and the
 dataset's shard is not written (so the joined listing is not written either; run again to retry).
 
-    FILESERVER_PW=... python list_gnps2_fileserver.py gnps2_files.tsv [--workers 4] [--datasets MSV000084951 ...]
+    FILESERVER_PW=... python list_gnps2_fileserver.py gnps2_files.txt [--root /data/datasets/server]
+        [--workers 4] [--datasets MSV000084951 ...]
 """
 import argparse
 import html
@@ -22,7 +24,7 @@ from urllib.parse import quote, unquote
 
 import requests
 
-from gnps2_availability import (DATA_FILE_EXTENSIONS, DATA_FOLDER_EXTENSIONS, LISTING_COLUMNS, MAX_DEPTH,
+from gnps2_availability import (DATA_FILE_EXTENSIONS, DATA_FOLDER_EXTENSIONS, DEFAULT_ROOT, MAX_DEPTH,
                                 REPOSITORY_FOLDERS, data_extension)
 
 BASE = 'https://fileserver.wanglab.science/datasets'
@@ -86,12 +88,14 @@ def crawl(repository, dataset, auth):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('output')
+    parser.add_argument('--root', default=DEFAULT_ROOT, help='the store\'s folder on GNPS2 the paths start with')
     parser.add_argument('--workers', type=int, default=4, help='parallel listings (a shared server: keep it low)')
     parser.add_argument('--datasets', nargs='*', help='only these accessions (default: all)')
     args = parser.parse_args()
     if not os.environ.get('FILESERVER_PW'):
         sys.exit('set FILESERVER_PW')
     auth = ('datasets', os.environ['FILESERVER_PW'])
+    root = args.root.rstrip('/')
     shards = args.output + '.shards'
     os.makedirs(shards, exist_ok=True)
 
@@ -102,7 +106,7 @@ def main():
             dataset = unquote(href.rstrip('/'))
             if href.endswith('/') and (not args.datasets or dataset in args.datasets):
                 jobs.append((repository, dataset))
-    todo = [j for j in jobs if not os.path.exists(f'{shards}/{j[0]}__{j[1]}.tsv')]
+    todo = [j for j in jobs if not os.path.exists(f'{shards}/{j[0]}__{j[1]}.txt')]
     print(f'{len(jobs)} datasets, {len(todo)} to list', flush=True)
 
     failed = 0
@@ -116,18 +120,17 @@ def main():
                 failed += 1
                 print(f'[{n}/{len(todo)}] {repository}/{dataset} FAILED: {e}', flush=True)
                 continue
-            shard = f'{shards}/{repository}__{dataset}.tsv'
+            shard = f'{shards}/{repository}__{dataset}.txt'
             with open(shard + '.part', 'w', encoding='utf-8') as handle:
-                handle.writelines('\t'.join(row) + '\n' for row in rows)
+                handle.writelines(f'{root}/{r}/{d}/{p}\n' for r, d, p, _ in rows)
             os.replace(shard + '.part', shard)
             print(f'[{n}/{len(todo)}] {repository}/{dataset}: {len(rows)} MS data files', flush=True)
     if failed:
         sys.exit(f'{failed} datasets could not be listed; run again to retry them (the listing is not written)')
 
     with open(args.output + '.part', 'w', encoding='utf-8') as out:
-        out.write('\t'.join(LISTING_COLUMNS) + '\n')
         for repository, dataset in sorted(jobs):
-            with open(f'{shards}/{repository}__{dataset}.tsv', encoding='utf-8') as handle:
+            with open(f'{shards}/{repository}__{dataset}.txt', encoding='utf-8') as handle:
                 out.write(handle.read())
     os.replace(args.output + '.part', args.output)
     print(f'wrote {args.output}')
