@@ -38,6 +38,12 @@ WIKIDATA_OTT_TABLE = 'wikidata_ncbi_ott_2026-10-21.tsv.gz'
 GNPS2_FILE_STORE = '/data/datasets/server'
 params.gnps2_files = GNPS2_FILE_STORE
 
+// Development: with -resume, also reuse the reference data and the GNPS2 dataset cache table of the earlier run
+// (fetchReferenceData, fetchDatasetCache; otherwise fetched on every run, which reruns every step after them), so
+// a rerun after a code change only redoes the steps that changed. The repository downloads are reused by -resume
+// anyway. Leave false in production.
+params.reuse_downloads = false
+
 
 // First step: sets up all reference data in data/ (ontologies, NCBI taxonomy, MASST
 // tables) in the versions pinned in data/reference_data.json (url + sha256), i.e. the
@@ -50,8 +56,8 @@ params.gnps2_files = GNPS2_FILE_STORE
 process fetchReferenceData {
     conda "$TOOL_FOLDER/conda_env.yml"
 
-    // always check the sources, also with -resume
-    cache false
+    // always check the sources, also with -resume (unless --reuse_downloads, for development)
+    cache params.reuse_downloads
 
     output:
     path 'uberon.owl', emit: uberon
@@ -96,8 +102,8 @@ process fetchReferenceData {
 process fetchDatasetCache {
     conda "$TOOL_FOLDER/conda_env.yml"
 
-    // the table changes every few hours; never reuse one from an earlier run (-resume)
-    cache false
+    // the table changes every few hours; never reuse one from an earlier run (-resume), unless --reuse_downloads
+    cache params.reuse_downloads
 
     input:
     val after_massive_download
